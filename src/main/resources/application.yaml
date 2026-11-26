@@ -1,0 +1,27 @@
+spring:
+  config:
+    import: optional:file:.env[.properties]
+  application:
+    name: leisurebook
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: validate # Flyway creates tables; Hibernate only checks them
+    open-in-view: false
+
+app:
+  timezone: Asia/Dubai
+  currency: AED
+  order-pay-minutes: 15
+  base-url: http://localhost:8080
+
+payment:
+  provider: fake
+  webhook-secret: change-me-dev-secret
+
+logging:
+  pattern:
+    level: "%5p [%X{traceId:-}]"

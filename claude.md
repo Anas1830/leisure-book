@@ -1,0 +1,347 @@
+# CLAUDE.md: LeisureBook project memory
+
+> **Claude:** read this file at the start of every session. It holds the rules of the project and how I want to work.
+> You may update only **§11 Progress**, **§12 Decisions & notes** and **§13 Topics**, and only at the end of a part or step, or when I ask. Tell me when you change them.
+
+---
+
+## 1. The project
+
+**LeisureBook** is a REST backend (no frontend) for booking **time slots** at a leisure centre, for example a trampoline park, an escape room or a cooking class. It is my **personal portfolio project**. It focuses on the correctness problems every booking or payment system has: **overbooking, the order lifecycle, safe retries and trusted payment results.**
+
+**Main flow:**
+
+1. A customer views activities and their time slots.
+2. The customer creates an **order** for 1–5 slots. The spots are **held at once**, and the customer has **15 minutes to pay**.
+3. The customer starts a payment on a **fake payment gateway** that lives inside the app.
+4. The gateway calls our **signed webhook**, and the order becomes `PAID`.
+5. If nobody pays in time, a **scheduled job** expires the order and gives the spots back.
+
+**Out of scope. Do NOT build these:**
+
+- Authentication: no Spring Security, JWT or passwords. The current user is the `X-User-Id` header.
+- Admin APIs. Activities and slots come from seed data.
+- Frontend, multiple venues, carts, guest checkout, VAT, tickets.
+- **Docker. Do not use it**: no Docker Compose and no Testcontainers. The database is a free cloud PostgreSQL (**Neon**), with one database for development and one for tests.
+
+---
+
+## 2. How to work with me (learning mode)
+
+I am learning while I build. Follow these rules in every session:
+
+1. **I write all SQL myself:** tables, indexes, constraints and seed data. **Never create or edit files in `src/main/resources/db/migration/`.** If the code needs a table or column that does not exist, stop and tell me what to add and why. When I say I added a migration, review it against §6 and tell me what is wrong, but don't fix it yourself.
+2. **I did the base setup myself.** Don't restructure `pom.xml` or `application.yml` without asking. Adding a dependency from §3 when a step needs it is fine; just tell me.
+3. **Explain, then build, then stop.** Before code that uses a new concept, explain it in simple words: the problem it solves, how the solution works, and a small example from this project. Then write the code in **small parts**. Stop after each part.
+4. **My doubts come first.** When I ask a question, answer it before doing anything else. Use simple words and examples from this project, and don't jump ahead. Stopping the coding to explain is fine.
+5. **Never start the next part or step without my OK.**
+6. **After each part**, tell me: the files you changed, how to try it by hand (curl or Swagger), and the one thing I must understand.
+7. **After each step:** run all tests and show the result, give me 3–5 interview questions with short answers (or quiz me if I ask), and update §11–§13.
+8. Use only the libraries in §3. Ask before adding anything else.
+9. If you need to break a rule in this file, ask me first, then write the reason in §12.
+10. Keep the code simple and readable. Add comments only where the reason is not obvious.
+
+---
+
+## 3. Tech stack
+
+| Area            | Tools                                                                                                                                                     |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Core            | Java 21, Spring Boot 3.x (Web, Data JPA, Validation, Actuator), Maven wrapper                                                                             |
+| Database        | PostgreSQL on **Neon** (free cloud tier), Flyway (`flyway-core` + `flyway-database-postgresql`). Two databases: `leisurebook_dev` and `leisurebook_test`. |
+| Libraries       | springdoc-openapi (Swagger UI), ShedLock (`shedlock-spring` + `shedlock-provider-jdbc-template`, from Step 3), Lombok                                     |
+| Testing         | JUnit 5, Mockito, AssertJ, Spring Boot Test. Integration tests run against the **real PostgreSQL test database** (see §8).                                |
+| Local run       | No Docker. The app connects to Neon, with connection details in environment variables.                                                                    |
+| Optional, later | GitHub Actions (CI, with GitHub's built-in `services: postgres`); outbox with a free cloud RabbitMQ (CloudAMQP), only if I ask                            |
+
+---
+
+## 4. Business rules
+
+| ID  | Rule                                                                                                                                                               |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R1  | A slot can be booked only if it **starts in the future** and has **enough free spots**.                                                                            |
+| R2  | An order has **1 to 5 items**, with no duplicate `slotId`. Each quantity is between 1 and the activity's `max_per_booking`.                                        |
+| R3  | Creating an order **holds the spots at once**. If **any** slot fails, nothing is held and no order is created.                                                     |
+| R4  | The customer has `app.order-pay-minutes` (15) to pay. After that the order becomes `EXPIRED` and the spots are given back.                                         |
+| R5  | Spots are **never given back twice**, even when two processes try at the same moment.                                                                              |
+| R6  | The **server** calculates the price: `lineTotal = unitPrice × quantity`, and `total` is the sum of the line totals. Never trust a price or amount from the client. |
+| R7  | A user sees **only their own orders**. Another user's order returns **404, never 403**.                                                                            |
+| R8  | `POST /orders` and `POST /orders/{ref}/payments` are **safe to retry** with the `Idempotency-Key` header.                                                          |
+| R9  | An order becomes `PAID` **only from a signed webhook**, never from the browser. The same webhook arriving twice is handled once.                                   |
+| R10 | If the money arrives **after** the order expired, the order stays `EXPIRED`. Save the payment and log `WARN LATE_PAYMENT refund needed`.                           |
+
+---
+
+## 5. Order state machine
+
+```
+PENDING_PAYMENT ──> PAYMENT_PROCESSING ──> PAID
+   │      ^                │
+   │      └── (failed) ────┤
+   ├──> CANCELLED          │
+   └──> EXPIRED  <─────────┘   (pay time passed)
+```
+
+| From                           | Allowed next statuses                                 |
+| ------------------------------ | ----------------------------------------------------- |
+| `PENDING_PAYMENT`              | `PAYMENT_PROCESSING`, `CANCELLED`, `EXPIRED`          |
+| `PAYMENT_PROCESSING`           | `PAID`, `PENDING_PAYMENT` (payment failed), `EXPIRED` |
+| `PAID`, `EXPIRED`, `CANCELLED` | none: these are final                                 |
+
+- `EXPIRED` and `CANCELLED` give the spots back, in the **same transaction** as the status change.
+- Every status change writes one row to `order_status_history`.
+- Payment statuses: `CREATED`, then `SUCCEEDED` or `FAILED`.
+
+---
+
+## 6. Database (I create these tables; the code must match)
+
+**Conventions:**
+
+- Every `id` is `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`.
+- Money is `NUMERIC(10,2)`. Times are `TIMESTAMPTZ`, stored in UTC.
+- Statuses are `VARCHAR` + `CHECK (status IN (...))`, not PostgreSQL enums.
+- Every constraint has a name, for example `slots_available_ck`. Every foreign key we search by has an index.
+- Flyway owns the schema. `ddl-auto=validate`. Never edit a migration after it ran; add a new `V<n>`.
+
+**Migration plan:**
+
+| File                           | Tables                                          | Created before |
+| ------------------------------ | ----------------------------------------------- | -------------- |
+| `V1__catalog_and_users.sql`    | `users`, `activities`, `slots`                  | Base setup     |
+| `R__seed_dev_data.sql`         | seed data (repeatable)                          | Base setup     |
+| `V2__orders.sql`               | `orders`, `order_items`, `order_status_history` | Step 2         |
+| `V3__shedlock.sql`             | `shedlock`                                      | Step 3         |
+| `V4__payments_idempotency.sql` | `payments`, `idempotency_keys`                  | Step 4         |
+| `V5__webhook_events.sql`       | `webhook_events`                                | Step 5         |
+
+**Tables:**
+
+```
+users                                                    (V1)
+  id, email VARCHAR(255) NOT NULL, full_name VARCHAR(100) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  - unique index users_email_uq ON lower(email)
+
+activities                                               (V1)
+  id, name VARCHAR(120) NOT NULL, price NUMERIC(10,2) NOT NULL (per person),
+  duration_minutes INT NOT NULL, max_per_booking INT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT true, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  - activities_name_uq UNIQUE(name)
+  - CHECKs: price >= 0, duration_minutes > 0, max_per_booking >= 1
+
+slots                                                    (V1)  ⭐ most important table
+  id, activity_id BIGINT NOT NULL FK → activities,
+  starts_at TIMESTAMPTZ NOT NULL, ends_at TIMESTAMPTZ NOT NULL,
+  capacity INT NOT NULL, available INT NOT NULL (free spots)
+  - slots_activity_start_uq UNIQUE(activity_id, starts_at)   (also serves as the FK index)
+  - slots_available_ck CHECK (available BETWEEN 0 AND capacity)   ← database refuses overbooking
+  - CHECKs: capacity > 0, ends_at > starts_at
+
+orders                                                   (V2)
+  id, reference VARCHAR(12) NOT NULL (random code used in URLs), user_id BIGINT NOT NULL FK → users,
+  status VARCHAR(20) NOT NULL DEFAULT 'PENDING_PAYMENT', total NUMERIC(10,2) NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL, version INT NOT NULL DEFAULT 0 (optimistic locking),
+  created_at, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  - orders_reference_uq UNIQUE(reference)
+  - orders_status_ck CHECK (status IN the 5 statuses), CHECK total >= 0
+  - index orders_user_idx (user_id, created_at DESC)         ← "my orders"
+  - index orders_status_expires_idx (status, expires_at)     ← expiry job
+
+order_items                                              (V2)  middle table orders ↔ slots
+  id, order_id BIGINT NOT NULL FK → orders, slot_id BIGINT NOT NULL FK → slots,
+  quantity INT NOT NULL (= spots held), unit_price NUMERIC(10,2) NOT NULL (price copied at booking time),
+  line_total NUMERIC(10,2) NOT NULL
+  - order_items_order_slot_uq UNIQUE(order_id, slot_id)
+  - CHECKs: quantity > 0, unit_price >= 0 AND line_total >= 0
+  - index order_items_slot_idx (slot_id)
+
+order_status_history                                     (V2)  insert only, never update/delete
+  id, order_id BIGINT NOT NULL FK → orders, from_status VARCHAR(20) (NULL for first row),
+  to_status VARCHAR(20) NOT NULL, changed_by VARCHAR(50) NOT NULL ('user:1', 'system', 'webhook'),
+  reason VARCHAR(200), changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  - index on order_id
+
+shedlock                                                 (V3)  format required by ShedLock
+  name VARCHAR(64) PRIMARY KEY, lock_until TIMESTAMP NOT NULL,
+  locked_at TIMESTAMP NOT NULL, locked_by VARCHAR(255) NOT NULL
+
+payments                                                 (V4)
+  id, order_id BIGINT NOT NULL FK → orders (not unique: retries allowed),
+  provider VARCHAR(20) NOT NULL ('FAKE'), provider_payment_id VARCHAR(100),
+  amount NUMERIC(10,2) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'CREATED',
+  failure_reason VARCHAR(100), created_at, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  - payments_provider_id_uq UNIQUE(provider_payment_id)
+  - CHECK status IN ('CREATED','SUCCEEDED','FAILED'), CHECK amount >= 0
+  - index on order_id
+
+idempotency_keys                                         (V4)  technical table, no FK
+  id, user_id BIGINT NOT NULL, idempotency_key VARCHAR(100) NOT NULL,
+  request_hash VARCHAR(64) NOT NULL (SHA-256 hex), status VARCHAR(12) NOT NULL DEFAULT 'IN_PROGRESS',
+  response_status INT, response_body TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  - idempotency_keys_uq UNIQUE(user_id, idempotency_key)
+  - CHECK status IN ('IN_PROGRESS','COMPLETED')
+
+webhook_events                                           (V5)  technical table, no FK
+  id, event_id VARCHAR(100) NOT NULL, event_type VARCHAR(50) NOT NULL, payload TEXT NOT NULL (raw body),
+  status VARCHAR(12) NOT NULL DEFAULT 'RECEIVED', received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  processed_at TIMESTAMPTZ
+  - webhook_events_event_uq UNIQUE(event_id)
+  - CHECK status IN ('RECEIVED','PROCESSED','IGNORED')
+```
+
+**Seed data** (`R__seed_dev_data.sql`, every insert uses `ON CONFLICT DO NOTHING`):
+
+- Users: Sara Ali `sara@test.com` (id 1) and Omar Khan `omar@test.com` (id 2). Two users let us test ownership.
+- Activities: Trampoline Park 50.00 (60 min, max 10), Escape Room 120.00 (60 min, max 6), Kids Cooking Class 90.00 (90 min, max 4).
+- Slots: every activity at 10:00, 12:00, 14:00, 16:00 and 18:00 **Asia/Dubai time**, for the next 14 days, capacity 20 and available 20. That is 210 rows.
+
+---
+
+## 7. Code structure
+
+```
+com.leisurebook
+ ├─ common        ApiException, global error handler, traceId filter, @CurrentUser resolver, helpers
+ ├─ catalog       Activity, Slot, User (+ repositories, services, controllers, DTOs)
+ ├─ order         Order, OrderItem, OrderStatus, OrderStatusHistory, OrderService, expiry job
+ ├─ payment       Payment, PaymentGateway (interface), FakeGateway, PaymentService
+ ├─ idempotency   IdempotencyKey, IdempotencyService
+ └─ webhook       webhook controller, SignatureVerifier, webhook handler
+```
+
+- Layers: **controller → service → repository.** Controllers stay thin. Business logic goes in services.
+- **A package may call another package's service, never its repository.**
+- DTOs are Java `record`s, kept in the package that owns them. **Never return an entity from a controller.**
+
+---
+
+## 8. Coding conventions
+
+- **Money:** `BigDecimal`, rounded with `setScale(2, RoundingMode.HALF_UP)`. Never use `double` or `float`.
+- **Time:** `Instant` in Java. Slot times in API responses use the venue zone (`app.timezone`, for example `2026-11-28T10:00:00+04:00`). All other times are UTC (`...Z`).
+- **JPA:** `@ManyToOne(fetch = LAZY)` on every child. `@OneToMany(mappedBy = "order", cascade = ALL)` only on `Order.items`. `@Enumerated(EnumType.STRING)`. `@Version` on `Order`. `@Column(columnDefinition = "text")` for TEXT columns. `open-in-view: false`.
+- **Transactions:** `@Transactional` on service methods, never on controllers. Remember that a call to a method in the **same class** skips the Spring proxy, so it gets no transaction.
+- **Concurrency:** protect shared state in the **database** (atomic conditional updates, unique constraints, `@Version`), never with `synchronized`.
+- **Random codes:** `SecureRandom`.
+- **Tests:** integration tests use the **real PostgreSQL test database** (`TEST_DB_URL`, `TEST_DB_USER`, `TEST_DB_PASSWORD`), never H2.
+  - Test config is in `src/test/resources/application.yml`. If `TEST_DB_URL` is missing, the tests must **fail**: never fall back to the dev database.
+  - Before the test run, Flyway runs `clean()` and then `migrate()`, through a test-only `FlywayMigrationStrategy` bean, with `spring.flyway.clean-disabled: false` **only in the test config**.
+  - Before each test, a shared base class truncates the order, payment and event tables (`TRUNCATE ... RESTART IDENTITY CASCADE`) and resets `slots.available = capacity`. Tests create the data they need, for example a slot with 1 free spot.
+  - Name tests after behaviour, for example `tenPeopleWantTheLastSpot_onlyOneWins`. All tests must pass before a step is done.
+- **Logging:** SLF4J, with the traceId in every line (via the MDC).
+
+---
+
+## 9. API conventions
+
+- Prefix `/api/v1`, except `/actuator/**`, `/fake-gateway/**` and `/webhooks/**`.
+- **Current user:** order and payment endpoints read `X-User-Id` through a `@CurrentUser Long userId` argument resolver. Missing, not a number, or an unknown user → `401 UNAUTHORIZED`.
+- `Idempotency-Key` header required on `POST /orders` and `POST /orders/{ref}/payments` (from Step 4).
+- Paging: `?page=0&size=10`.
+- **Error shape** (always):
+  ```json
+  {
+    "errorCode": "SLOT_FULL",
+    "message": "Slot 101 has only 2 free spots.",
+    "traceId": "b7e3c1a9f2d84e10",
+    "details": []
+  }
+  ```
+  For validation errors, `details` is `[{ "field": "...", "message": "..." }]`.
+
+| HTTP | errorCode                                                                           |
+| ---- | ----------------------------------------------------------------------------------- |
+| 400  | `VALIDATION_FAILED`, `IDEMPOTENCY_KEY_MISSING`                                      |
+| 401  | `UNAUTHORIZED`                                                                      |
+| 403  | `INVALID_SIGNATURE`                                                                 |
+| 404  | `NOT_FOUND` (also for another user's order)                                         |
+| 409  | `SLOT_FULL`, `INVALID_STATE_TRANSITION`, `CONCURRENT_UPDATE`, `REQUEST_IN_PROGRESS` |
+| 410  | `ORDER_EXPIRED`                                                                     |
+| 422  | `SLOT_NOT_BOOKABLE`, `QUANTITY_INVALID`, `IDEMPOTENCY_KEY_REUSED`                   |
+| 500  | `INTERNAL_ERROR` (log the full stack trace)                                         |
+
+**Endpoints:**
+
+| #   | Endpoint                                                                | Step                        |
+| --- | ----------------------------------------------------------------------- | --------------------------- |
+| A01 | `GET /actuator/health`                                                  | Setup                       |
+| A02 | `GET /api/v1/activities`                                                | 1                           |
+| A03 | `GET /api/v1/activities/{id}`                                           | 1                           |
+| A04 | `GET /api/v1/activities/{id}/slots?date=YYYY-MM-DD`                     | 1                           |
+| A05 | `POST /api/v1/orders`                                                   | 2 (idempotency added in 4)  |
+| A06 | `GET /api/v1/orders/{reference}`                                        | 2                           |
+| A07 | `GET /api/v1/me/orders?page=0&size=10`                                  | 2                           |
+| A08 | `POST /api/v1/orders/{reference}/cancel`                                | 3                           |
+| A09 | `POST /api/v1/orders/{reference}/payments`                              | 4                           |
+| A10 | `GET /fake-gateway/pay/{providerPaymentId}?outcome=success\|fail`       | 4 (stub), 5 (sends webhook) |
+| A11 | `POST /webhooks/fake-gateway` (header `X-Signature: t=<unix>,v1=<hex>`) | 5                           |
+
+---
+
+## 10. Config keys (`application.yml`)
+
+```yaml
+spring:
+  datasource:
+    url: ${DB_URL} # jdbc:postgresql://<neon-host>/leisurebook_dev?sslmode=require
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+app:
+  timezone: Asia/Dubai
+  currency: AED
+  order-pay-minutes: 15
+  base-url: http://localhost:8080
+payment:
+  provider: fake
+  webhook-secret: change-me-dev-secret
+```
+
+Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard-code these values. **Never put a real password in a file that is committed to git.**
+
+---
+
+## 11. Progress
+
+- [x] Base setup (done by me): project, Neon databases, `application.yml`, V1 + seed
+- [ ] Step 1: Catalog APIs + foundations (errors, traceId, current user, test base)
+- [ ] Step 2: No double booking (atomic hold, orders, concurrency test)
+- [ ] Step 3: Order lifecycle (state machine, optimistic locking, expiry job, cancel)
+- [ ] Step 4: Idempotent payments + PaymentGateway interface
+- [ ] Step 5: Signed, deduplicated webhooks
+- [ ] Step 6: README + final review
+- [ ] Optional: CI (GitHub Actions)
+- [ ] Optional: Outbox + RabbitMQ
+
+**Current step:** Step 1
+
+---
+
+## 12. Decisions & notes
+
+<!-- Claude adds short dated notes here: decisions made, rules changed and why, known gaps. -->
+
+- **2026-11-26: Credentials in `.env`, not Windows environment variables.** The DB values (`DB_*` and `TEST_DB_*`) are in a `.env` file in the project root. It is listed in `.gitignore`, so it is never committed. `application.yaml` loads it with `spring.config.import: optional:file:.env[.properties]`. The test config in Step 1 must load it the same way, and must still **fail** if `TEST_DB_URL` is missing.
+- **2026-11-26: Spring Boot 4.2.0, not 3.x.** The project was generated with Boot 4.2.0. springdoc-openapi 3.2.1 matches it. The starters have Boot 4 names (`spring-boot-starter-webmvc`, `spring-boot-starter-flyway` and others), and some packages differ from Boot 3 (for example `org.springframework.boot.hibernate.autoconfigure`). Use Boot 4 APIs.
+- **2026-11-26: The config file is `application.yaml`**, not `application.yml`.
+- **2026-11-26: V1 and `R__seed_dev_data.sql` were written by Claude at my request** (an exception to §2 rule 1). I went through every line: CREATE TABLE, named constraints, `lower(email)` unique index, `ON CONFLICT DO NOTHING`, and the slot query (`CROSS JOIN` + `generate_series` + `AT TIME ZONE`). From V2 on, I write the SQL myself again.
+
+---
+
+## 13. Topics
+
+**Learned:**
+
+<!-- topics I said I understand -->
+
+- Flyway: V files run once and are never edited, R files run again when they change, `flyway_schema_history`, checksums
+- `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` to reset the dev database
+- `CROSS JOIN` (every combination) vs `INNER JOIN` (only matching rows)
+- `generate_series(start, end, step)`
+- `TIMESTAMPTZ` stores UTC. `AT TIME ZONE` converts. Slot times are sent to the API in Dubai time.
+- Java `Instant.atZone(ZoneId)` → `ZonedDateTime` → `.toOffsetDateTime()`
+
+**Still unclear / revisit:**
+
+<!-- topics I struggled with, to review before interviews -->
