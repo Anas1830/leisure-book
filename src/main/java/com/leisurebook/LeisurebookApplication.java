@@ -1,4 +1,4 @@
-package com.leisurebook.leisurebook;
+package com.leisurebook;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
