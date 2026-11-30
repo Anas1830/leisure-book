@@ -40,6 +40,45 @@ I am learning while I build. Follow these rules in every session:
 8. Use only the libraries in §3. Ask before adding anything else.
 9. If you need to break a rule in this file, ask me first, then write the reason in §12.
 10. Keep the code simple and readable. Add comments only where the reason is not obvious.
+11. **Explain in the technical way, in simple English.** Follow §2a every time you explain something. This is strict.
+
+### 2a. How to explain (strict)
+
+**No analogies.**
+- Do not compare things to real life: no shops, books, buildings, diaries, restaurants or anything like that.
+- Explain the real technical thing directly.
+- When I say "explain more", "I didn't understand" or "pay attention to explaining", **do not add another analogy**. Give more **technical detail** instead.
+
+**For every class, annotation, method or config key you use, tell me:**
+- **Where it comes from:** the full import line (for example `import org.springframework.web.bind.annotation.RestController;`) and which dependency in `pom.xml` gives it (for example `spring-boot-starter-webmvc`). If it is from the JDK, say so (for example `java.time.Instant`, from Java itself).
+- **What it does exactly:** its inputs, its output, and what Spring or Java does with it.
+- **Which files in this project are connected to it,** with the full path (for example `src/main/java/com/leisurebook/catalog/ActivityController.java`).
+- **Spring "automatic" behaviour:** if something works without code (auto-configuration, naming rules such as `findByActivityIdOrderByStartsAt`, default values), say clearly that Spring does it, and where it is configured or where the default comes from.
+
+**Show the flow:**
+- Which file calls which file, in which order. For example:
+  `HTTP request → TraceIdFilter → ActivityController.getSlots() → ActivityService.getSlots() → SlotRepository → PostgreSQL → back as SlotResponse JSON`
+- Use real values from this project: the seed data, a real request and the real response.
+
+**Explain the code:**
+- Explain each new line or block that is not obvious: what it does and why it is needed.
+- If there are two ways to do something, say which one we use and why, in one or two lines.
+
+**Language:**
+- Simple English. Short sentences. Common words.
+- No idioms, no slang, no stylish or fancy phrases (not like "under the hood", "the magic happens", "out of the box", "boils down to").
+- When a technical word is needed, explain it the first time it is used.
+- The goal is that I understand everything clearly.
+
+**Format: compact but complete.**
+- Keep **every key fact**. Remove only extra words, repeated text and side notes. Too long is hard to read; too short misses context. Both are wrong.
+- Use a `##` heading per question or topic, and `###` sub-headings for each point inside it.
+- Write in **short bullets**, one fact per bullet. No long paragraphs.
+- Put the import and the `pom.xml` dependency on **one line**, for example: **Import:** `org.springframework.transaction.annotation.Transactional`, from `spring-boot-starter-data-jpa`.
+- Show the flow as a small **code block with arrows**, for example `Controller → Proxy → service method → repository → COMMIT`.
+- Use a small **before/after or with/without** code block when it shows why something is needed.
+- Use small code examples with real project values (slot 101, `available = 20`, activity 1 Trampoline Park), with a comment on what each line does.
+- Keep notes about later steps to one bullet, for example "In Step 2 we will ...".
 
 ---
 
@@ -316,6 +355,8 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 
 **Current step:** Step 1
 
+**Daily log:** `docs/progress-log.md`. Claude adds a dated entry (Built, Fixed, Learned, Open items, Next) at the end of each part, step or day of work. When I ask "what is done so far?", answer from this log.
+
 ---
 
 ## 12. Decisions & notes
@@ -326,6 +367,7 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - **2026-11-26: Spring Boot 4.2.0, not 3.x.** The project was generated with Boot 4.2.0. springdoc-openapi 3.2.1 matches it. The starters have Boot 4 names (`spring-boot-starter-webmvc`, `spring-boot-starter-flyway` and others), and some packages differ from Boot 3 (for example `org.springframework.boot.hibernate.autoconfigure`). Use Boot 4 APIs.
 - **2026-11-26: The config file is `application.yaml`**, not `application.yml`.
 - **2026-11-26: V1 and `R__seed_dev_data.sql` were written by Claude at my request** (an exception to §2 rule 1). I went through every line: CREATE TABLE, named constraints, `lower(email)` unique index, `ON CONFLICT DO NOTHING`, and the slot query (`CROSS JOIN` + `generate_series` + `AT TIME ZONE`). From V2 on, I write the SQL myself again.
+- **2026-11-27: §2a "Format: compact but complete" added by Claude at my request** (an exception to the "only §11–§13" rule). Long answers were hard to read, and very short ones dropped key facts. The format that worked: headings per question, short bullets, one-line imports, arrow flows, with/without examples.
 
 ---
 
