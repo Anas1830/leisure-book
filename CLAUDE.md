@@ -344,7 +344,7 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 ## 11. Progress
 
 - [x] Base setup (done by me): project, Neon databases, `application.yml`, V1 + seed
-- [ ] Step 1: Catalog APIs + foundations (errors, traceId, current user, test base)
+- [x] Step 1: Catalog APIs + foundations (errors, traceId, current user, test base). 11 tests pass.
 - [ ] Step 2: No double booking (atomic hold, orders, concurrency test)
 - [ ] Step 3: Order lifecycle (state machine, optimistic locking, expiry job, cancel)
 - [ ] Step 4: Idempotent payments + PaymentGateway interface
@@ -353,9 +353,11 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - [ ] Optional: CI (GitHub Actions)
 - [ ] Optional: Outbox + RabbitMQ
 
-**Current step:** Step 1
+**Current step:** Step 2 (first: I write `V2__orders.sql`, Claude reviews it)
 
 **Daily log:** `docs/progress-log.md`. Claude adds a dated entry (Built, Fixed, Learned, Open items, Next) at the end of each part, step or day of work. When I ask "what is done so far?", answer from this log.
+
+**Learning notes:** `docs/learning.md`. All learning by topic, in simple English, with revision questions. Claude adds the new topics at the end of each part.
 
 ---
 
@@ -368,6 +370,14 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - **2026-11-26: The config file is `application.yaml`**, not `application.yml`.
 - **2026-11-26: V1 and `R__seed_dev_data.sql` were written by Claude at my request** (an exception to §2 rule 1). I went through every line: CREATE TABLE, named constraints, `lower(email)` unique index, `ON CONFLICT DO NOTHING`, and the slot query (`CROSS JOIN` + `generate_series` + `AT TIME ZONE`). From V2 on, I write the SQL myself again.
 - **2026-11-27: §2a "Format: compact but complete" added by Claude at my request** (an exception to the "only §11–§13" rule). Long answers were hard to read, and very short ones dropped key facts. The format that worked: headings per question, short bullets, one-line imports, arrow flows, with/without examples.
+- **2026-12-01: Real database names are `neondb` (dev) and `testdb` (test)**, not `leisurebook_dev` / `leisurebook_test` (§3).
+- **2026-12-01: The test config is `src/test/resources/application.yaml`**, not `.yml` (§8). Same name as the main file, so it replaces it in tests.
+- **2026-12-01: Spring Boot 4 brings JUnit 6**, not JUnit 5 (§3). Tests are written the same way (`org.junit.jupiter.api`).
+- **2026-12-01: Extra error codes from Spring web errors.** `GlobalExceptionHandler` uses the HTTP status name for Spring's own errors, for example 405 `METHOD_NOT_ALLOWED` (not in the §9 table). A 400 from Spring uses `VALIDATION_FAILED`.
+- **2026-12-01: `TraceIdFilter` reuses a client `X-Trace-Id`** only if it matches `[A-Za-z0-9-]{1,64}` (prevents fake log lines), else creates 16 hex characters. It also logs one INFO line per request (`GET /path -> status (ms)`), so the traceId of a successful request can be found in the log.
+- **2026-12-01: `@CurrentUser` is an argument resolver, not a filter.** A filter would run on public URLs, and its exceptions do not reach `GlobalExceptionHandler`. The resolver (`common`) calls `UserService.exists` (`catalog`), never `UserRepository`.
+- **2026-12-01: Test setup.** Every integration test extends `IntegrationTestBase` and adds no setup of its own, so Spring starts the app once (context caching). Test-only controllers are top-level classes in `src/test` (found by component scan), not nested classes with `@Import`. Tests compute dates from `LocalDate.now(Asia/Dubai)`, never fixed dates.
+- **2026-12-01: `TEST_DB_URL` missing → tests fail.** `${TEST_DB_URL}` has no default value in the test config, so Spring cannot start. There is no fallback to the dev database. (By design; not tried by hand, because that needs `TEST_DB_URL` removed from `.env`.)
 
 ---
 
@@ -383,6 +393,17 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - `generate_series(start, end, step)`
 - `TIMESTAMPTZ` stores UTC. `AT TIME ZONE` converts. Slot times are sent to the API in Dubai time.
 - Java `Instant.atZone(ZoneId)` → `ZonedDateTime` → `.toOffsetDateTime()`
+- Layers (controller → service → repository), entity vs DTO record, constructor injection
+- JPA entities, `FetchType.LAZY`, N+1, `open-in-view: false`, `LazyInitializationException`
+- `@Transactional` and the proxy, persistence context, dirty checking, `readOnly = true`
+- Spring Data derived queries (`findByActivityIdAndStartsAt...`), `existsById`, `Optional.orElseThrow`
+- `@ConfigurationProperties` records + `@Validated`, `.env` import
+- Dubai day → UTC half-open range
+- `ApiException` + `@RestControllerAdvice` / `@ExceptionHandler`
+- traceId: Tomcat threads, MDC per thread, `OncePerRequestFilter`, `finally` + `MDC.remove`, `X-Trace-Id` header
+- Annotations (`@Target`, `@Retention(RUNTIME)`), `HandlerMethodArgumentResolver`, `WebMvcConfigurer`
+- Filter vs argument resolver: where errors go (`GlobalExceptionHandler` only sees errors inside `DispatcherServlet`)
+- Tests: MockMvc, `jsonPath`, `FlywayMigrationStrategy`, `@TestConfiguration`, context caching, `@BeforeEach`, `JdbcTemplate`
 
 **Still unclear / revisit:**
 

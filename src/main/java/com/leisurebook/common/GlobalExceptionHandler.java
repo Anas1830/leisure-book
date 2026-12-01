@@ -69,7 +69,7 @@ public class GlobalExceptionHandler {
 
     private ResponseEntity<ApiErrorResponse> build(HttpStatus status, String errorCode, String message,
                                                    List<ApiErrorResponse.Detail> details) {
-        String traceId = MDC.get("traceId"); // set by the traceId filter (Part 1d); null until then
+        String traceId = MDC.get(TraceIdFilter.MDC_KEY); // saved by TraceIdFilter at the start of the request
         return ResponseEntity.status(status).body(new ApiErrorResponse(errorCode, message, traceId, details));
     }
 }

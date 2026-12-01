@@ -81,3 +81,52 @@ Each day lists: **Built**, **Fixed**, **Learned**, **Open items**, **Next**.
 
 **Next**
 - Step 1, Part 1d: traceId filter + MDC + `X-Trace-Id` header. Waiting for my OK.
+
+---
+
+## 2026-12-01: Step 1, Parts 1d, 1e and 1f
+
+**Built**
+- `TraceIdFilter` (`common`): a `OncePerRequestFilter` that runs first for every request. It reuses the client's `X-Trace-Id` if it is safe (letters, digits, `-`, up to 64 characters), or else creates a 16-hex-character id. It saves the id in the MDC, adds the `X-Trace-Id` response header, and removes the id from the MDC in `finally`.
+- `GlobalExceptionHandler` reads the id with `TraceIdFilter.MDC_KEY`.
+- `TraceIdFilter` also writes one INFO line per request: `GET /api/v1/activities/1 -> 200 (35 ms)`, with the traceId. Before this, a successful request wrote no log line, so its traceId could not be found.
+- `docs/learning.md`: all learning so far, sorted by topic, with revision questions.
+- Checked by hand: `/activities/999` → 404 with the same id in the header and in the JSON. A client id `my-test-123` is reused. An unsafe id (`bad id`) is replaced. 200 responses also get the header. `./mvnw test` passes.
+
+**Learned**
+- Each request runs on one Tomcat thread from start to end. Threads are reused.
+- MDC: a key → value map per thread. `%X{traceId}` in the log pattern prints it on every line.
+- A filter runs before the controller and again after it, for every request.
+
+**Built: Step 1, Part 1e (current user)**
+- `@CurrentUser` annotation (`common`): a label for a controller parameter. `@Target(PARAMETER)`, `@Retention(RUNTIME)`.
+- `CurrentUserArgumentResolver` (`common`): reads `X-User-Id`. Missing, not a number, or unknown user → `ApiException(401, "UNAUTHORIZED")`.
+- `UserService.exists(id)` (`catalog`): uses `existsById`. The resolver calls the service, never `UserRepository` (§7).
+- `WebConfig` (`common`, `WebMvcConfigurer`): adds the resolver to Spring MVC's list in `addArgumentResolvers`.
+- `CurrentUserArgumentResolverTest`: MockMvc + a test-only controller (`/test/current-user`). 4 cases: `1` → 200; missing, `abc`, `999` → 401. `./mvnw test`: 5 tests, all pass.
+
+**Learned**
+- Annotation = a label with no logic; other code reads it. `@Retention(RUNTIME)` is needed to read it while the app runs.
+- Argument resolver: Spring calls `supportsParameter`, then `resolveArgument`; the return value becomes the parameter.
+- Why not a filter for the user check: a filter runs on every URL (public endpoints would get 401), and its exceptions do not reach `GlobalExceptionHandler`.
+- `@Component` creates the object; `WebMvcConfigurer.addArgumentResolvers` registers it with Spring MVC. Both are needed.
+- MockMvc sends requests into Spring MVC (filters included) without Tomcat; the database is still the real `testdb`.
+
+**Built: Step 1, Part 1f (test base + catalog tests)**
+- Test config: `spring.flyway.clean-disabled: false` (test only).
+- `FlywayCleanMigrateConfig` (`@TestConfiguration`): a `FlywayMigrationStrategy` bean that runs `clean()` then `migrate()` instead of Spring Boot's automatic `migrate()`.
+- `IntegrationTestBase`: `@SpringBootTest` + `@AutoConfigureMockMvc` + `@Import(FlywayCleanMigrateConfig)`, gives `mockMvc` and `jdbc`; `@BeforeEach` runs `UPDATE slots SET available = capacity`.
+- `CurrentUserTestController` moved to its own file in `src/test` (found by component scan), so every test class has the same setup.
+- `ActivityControllerTest`: 6 tests for A02–A04 (list, get, 404, tomorrow's 5 slots in `+04:00`, bad date 400, unknown activity slots 404). The date is `LocalDate.now(Dubai).plusDays(1)`, never a fixed date.
+- `./mvnw test`: 11 tests, all pass. The app started once for all 3 test classes (context caching).
+
+**Learned**
+- Tests share one database; leftover data makes a test's result depend on test order.
+- `FlywayMigrationStrategy` replaces Spring Boot's automatic `migrate()`. `@TestConfiguration` is used only through `@Import`.
+- Context caching: the same test setup = one started app. A different `@Import` = a second app.
+- `@BeforeEach`, `JdbcTemplate` for plain SQL, an `abstract` base class.
+
+**Step 1 done.**
+
+**Next**
+- Step 2: I write `V2__orders.sql` (`orders`, `order_items`, `order_status_history`); Claude reviews it. Then `POST /orders` with the atomic hold.

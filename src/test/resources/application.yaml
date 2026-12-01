@@ -11,6 +11,8 @@ spring:
     hibernate:
       ddl-auto: validate # Flyway creates tables; Hibernate only checks them
     open-in-view: false
+  flyway:
+    clean-disabled: false # TEST CONFIG ONLY: lets FlywayCleanMigrateConfig empty testdb before the test run
 
 app:
   timezone: Asia/Dubai
