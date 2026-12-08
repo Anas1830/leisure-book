@@ -130,3 +130,86 @@ Each day lists: **Built**, **Fixed**, **Learned**, **Open items**, **Next**.
 
 **Next**
 - Step 2: I write `V2__orders.sql` (`orders`, `order_items`, `order_status_history`); Claude reviews it. Then `POST /orders` with the atomic hold.
+
+---
+
+## 2026-12-04: Step 1 review (Parts 1a, 1b, 1c explained again)
+
+**Learned**
+- Bean = an object Spring creates once at startup and shares across all requests. Entities and DTOs are new objects for each request.
+- A04 step by step: the customer sends only a Dubai date → `starts_at` is stored in UTC → the Dubai day becomes the UTC range `[12-04 20:00Z, 12-05 20:00Z)` → each `Instant` goes back out as `+04:00`.
+- Error flow step by step: `orElseThrow` throws `ApiException` → the service and controller do not catch it → Spring MVC calls `GlobalExceptionHandler` → `build(...)` returns `ResponseEntity` (status + `ApiErrorResponse`).
+- `RuntimeException` vs `Exception`: no `throws` needed in the chain; `@Transactional` rolls back on it (Step 2).
+
+**Fixed**
+- `docs/learning.md`: sections put in build order (1a → 1f) with the part shown in the contents. New section "Spring beans and constructor injection" with a lifecycle table. A04 and error handling rewritten step by step. The question about the UTC day now gives the real reason (01:00 Dubai example and the index). 6 new revision questions (24–29).
+
+**Open items**
+- The other `GlobalExceptionHandler` methods (400 type mismatch, bad JSON, Spring's 404/405, 500) have not been explained again yet. Next time, if I ask.
+
+**Next**
+- Step 2: I write `V2__orders.sql`; Claude reviews it.
+
+---
+
+## 2026-12-07: Step 2 started (V2 review, concepts, Part 2a)
+
+**Built: V2 review**
+- `V2__orders.sql` matches CLAUDE.md §6: all columns, named constraints and indexes. Extra: CHECKs on `from_status` / `to_status` in the history table (follow the status convention).
+- Applied on `testdb` (`now at version v2`). Not yet on `neondb`: it runs the next time the app starts.
+
+**Built: Step 2, Part 2a (order entities)**
+- `order` package: `OrderStatus` (5 values), `Order` (`@Version`, `@OneToMany(mappedBy = "order", cascade = ALL) items`, `addItem()`), `OrderItem` (`@ManyToOne` LAZY to `Order` and `Slot`, calculates `lineTotal` with `HALF_UP`), `OrderStatusHistory` (insert only).
+- `OrderRepository`, `OrderStatusHistoryRepository`. No `OrderItemRepository` (cascade).
+- `created_at` / `updated_at` / `changed_at` filled by `@CreationTimestamp` / `@UpdateTimestamp`.
+- `./mvnw test`: 11 tests pass; Hibernate `validate` accepted the 3 new entities against V2.
+
+**Learned**
+- Check-then-act race, conditional `UPDATE` + row lock + re-check of the `WHERE` after the wait.
+- `synchronized` fails: one lock per JVM, and it is released before the proxy commits.
+- `SELECT ... FOR UPDATE` (correct, but 2 statements and a longer lock), deadlocks and sorted slot IDs, rollback on `RuntimeException`.
+
+**Open items**
+- V2 must still run on `neondb` (start the app once).
+
+**Next**
+- Part 2b: `SlotRepository.tryHold` and `release` as `@Modifying` native queries.
+
+**Built: Step 2, Part 2b (atomic hold)**
+- `SlotRepository.tryHold` / `release`: `@Modifying` native `UPDATE`s that return the row count.
+- New `SlotService` (`catalog`) wraps them, so `OrderService` never calls `SlotRepository` (§7). `@Transactional` joins the caller's transaction.
+- `./mvnw compile` OK. Tested in Part 2e.
+
+**Next**
+- Part 2c: `POST /api/v1/orders`.
+
+---
+
+## 2026-12-08: Step 2, Part 2c (A05 create order)
+
+**Built**
+- `POST /api/v1/orders`: `CreateOrderRequest`, `OrderController`, `OrderService.createOrder` (one `@Transactional` method), `OrderResponse`.
+- `SlotService.getSlot` (404). `GlobalExceptionHandler`: `slots_available_ck` violation → 409 `SLOT_FULL` (safety net).
+- Reference: 10 characters from `SecureRandom`. `expiresAt` = now + `app.order-pay-minutes`.
+
+**Tried by hand** (app started against `testdb` on port 8091, never `neondb`)
+- 201 for a 2-item order (`total 390.00`); 400 duplicate slot, 400 empty items, 400 missing quantity; 401 no header; 404 unknown slot; 422 quantity 11; 422 started slot; 409 full slot.
+- Rollback: slot 3 × 2 + full slot 73 → 409, slot 3 stayed 17.
+
+**Next**
+- Explain Part 2c step by step. Then Part 2d (A06, A07).
+
+**Built: Step 2, Part 2d (A06, A07)**
+- A06 `GET /api/v1/orders/{reference}`: `findByReferenceAndUserId` → 404 for another user's order (R7).
+- A07 `GET /api/v1/me/orders?page=0&size=10`: `findByUserIdOrderByCreatedAtDesc` + `PageRequest`, `OrderSummaryResponse`, `PageResponse`. `@Min` / `@Max` on `page` / `size`.
+- `GlobalExceptionHandler`: `HandlerMethodValidationException` → 400 with `details` (before: `400 BAD_REQUEST "Validation failure"`, no details).
+- Tried by hand on `testdb`: all cases as expected.
+
+**Next**
+- Part 2e: tests (test-base reset, booking, rollback, 404 for another user, 10-thread concurrency test).
+
+**Open items**
+- `docs/api-reference.md` A05 says an inactive activity gives 422 `SLOT_NOT_BOOKABLE`. The code does not check `activities.active` yet (not in R1). Decide: add the check, or remove the line from the doc.
+- V2 must still run on `neondb` (start the app once).
+
+**Decision (2026-12-08):** Part 2e (tests) skipped for now. The 11 Step 1 tests still pass (`./mvnw test`). Step 2 stays open in CLAUDE.md §11 until 2e is done.

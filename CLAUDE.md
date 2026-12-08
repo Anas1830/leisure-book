@@ -345,15 +345,20 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 
 - [x] Base setup (done by me): project, Neon databases, `application.yml`, V1 + seed
 - [x] Step 1: Catalog APIs + foundations (errors, traceId, current user, test base). 11 tests pass.
-- [ ] Step 2: No double booking (atomic hold, orders, concurrency test)
+- [ ] Step 2: No double booking (atomic hold, orders, concurrency test). Parts 2a–2d done (A05, A06, A07 work, tried by hand on `testdb`). **Part 2e (tests) skipped for now; Step 2 stays open until it is done.**
 - [ ] Step 3: Order lifecycle (state machine, optimistic locking, expiry job, cancel)
 - [ ] Step 4: Idempotent payments + PaymentGateway interface
 - [ ] Step 5: Signed, deduplicated webhooks
-- [ ] Step 6: README + final review
+- [ ] Step 6: Prove the indexes with `EXPLAIN ANALYZE` (main item, not optional)
+  - Load a few thousand test orders into the **test** database (never dev).
+  - Measure the expiry-job query (`orders_status_expires_idx`) and the "my orders" query (`orders_user_idx`), first **without** the index, then **with** it.
+  - Save the real plans and times (for example `Seq Scan 12 ms → Index Scan 0.3 ms`) in `docs/index-benchmark.md`.
+  - Goal: a true, measured resume bullet about indexing that I can explain in an interview.
+- [ ] Step 7: README + final review
 - [ ] Optional: CI (GitHub Actions)
 - [ ] Optional: Outbox + RabbitMQ
 
-**Current step:** Step 2 (first: I write `V2__orders.sql`, Claude reviews it)
+**Current step:** Step 2, Part 2e (tests) is pending. Waiting for my decision: do 2e now, or start Step 3.
 
 **Daily log:** `docs/progress-log.md`. Claude adds a dated entry (Built, Fixed, Learned, Open items, Next) at the end of each part, step or day of work. When I ask "what is done so far?", answer from this log.
 
@@ -378,6 +383,13 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - **2026-12-01: `@CurrentUser` is an argument resolver, not a filter.** A filter would run on public URLs, and its exceptions do not reach `GlobalExceptionHandler`. The resolver (`common`) calls `UserService.exists` (`catalog`), never `UserRepository`.
 - **2026-12-01: Test setup.** Every integration test extends `IntegrationTestBase` and adds no setup of its own, so Spring starts the app once (context caching). Test-only controllers are top-level classes in `src/test` (found by component scan), not nested classes with `@Import`. Tests compute dates from `LocalDate.now(Asia/Dubai)`, never fixed dates.
 - **2026-12-01: `TEST_DB_URL` missing → tests fail.** `${TEST_DB_URL}` has no default value in the test config, so Spring cannot start. There is no fallback to the dev database. (By design; not tried by hand, because that needs `TEST_DB_URL` removed from `.env`.)
+- **2026-12-07: `V2__orders.sql` was written by Claude at my request** (an exception to §2 rule 1, like V1). Claude reviewed it against §6: it matches. Extra: CHECKs on `from_status` / `to_status`.
+- **2026-12-08: Part 2e (tests) skipped for now, at my request** (an exception to §8 "all tests must pass before a step is done"). The 11 Step 1 tests still pass. Step 2 is not marked done until the 2e tests exist and pass. A05–A07 were tried by hand on `testdb`.
+- **2026-12-08: `SlotService` in `catalog`.** `OrderService` calls `SlotService.getSlot` / `tryHold` / `release`, never `SlotRepository` (§7). `tryHold` returns `boolean` (row count == 1).
+- **2026-12-08: `OrderItem.slot` is `@ManyToOne Slot`; `Order.userId` is a plain `Long`.** The response needs slot data; the order flow never needs user data.
+- **2026-12-08: A07 returns `OrderSummaryResponse` (no items) inside `common/PageResponse`** (not Spring's `Page` JSON). `size` is 1–50.
+- **2026-12-08: `GlobalExceptionHandler` additions.** `DataIntegrityViolationException` with `slots_available_ck` → 409 `SLOT_FULL` (safety net). `HandlerMethodValidationException` (`@Min` / `@Max` on parameters) → 400 with `details`.
+- **2026-12-07: New Step 6 added: prove the indexes with `EXPLAIN ANALYZE`.** The README step is now Step 7. Reason: a resume claim about indexing must be backed by real before/after numbers from this project, not general words such as "significantly faster". Only claims that this project really proves go on the resume, under "Projects", never under a job.
 
 ---
 
@@ -404,7 +416,18 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - Annotations (`@Target`, `@Retention(RUNTIME)`), `HandlerMethodArgumentResolver`, `WebMvcConfigurer`
 - Filter vs argument resolver: where errors go (`GlobalExceptionHandler` only sees errors inside `DispatcherServlet`)
 - Tests: MockMvc, `jsonPath`, `FlywayMigrationStrategy`, `@TestConfiguration`, context caching, `@BeforeEach`, `JdbcTemplate`
+- Check-then-act race, conditional `UPDATE ... WHERE available >= :qty`, row locks, re-check after the wait (`READ COMMITTED`)
+- Why `synchronized` fails (one JVM; released before the proxy COMMIT), `SELECT ... FOR UPDATE`, deadlocks + sorted ids
+- Rollback on `RuntimeException` through the proxy; joining a transaction (`REQUIRED`)
+- `@Enumerated(STRING)`, `@Version`, `@CreationTimestamp` / `@UpdateTimestamp`, `@OneToMany(mappedBy, cascade = ALL)`, `addItem` setting both sides
+- `@Modifying` + `@Query(nativeQuery = true)` + `@Param`, row count as the result
+- `@Valid` on nested records, `@ResponseStatus(CREATED)`, `SecureRandom`
+- Java streams: `stream`, `map`, `distinct`, `count`, `sorted`, `toList`; lambdas; method references `::`; `Comparator.comparing`
+- IDOR and 404 vs 403; paging with `Pageable` / `PageRequest`, `LIMIT` / `OFFSET` + `COUNT`; `@Min` / `@Max` on `@RequestParam`
 
 **Still unclear / revisit:**
 
 <!-- topics I struggled with, to review before interviews -->
+- `Order.addItem`: why both sides are set (`item.order` and `order.items`) and how cascade saves the items
+- Java streams and `::` (first time in Part 2c)
+- Paging: `LIMIT` / `OFFSET` and the extra `COUNT` query

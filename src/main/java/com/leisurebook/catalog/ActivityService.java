@@ -38,6 +38,7 @@ public class ActivityService {
         return ActivityResponse.from(findActiveActivity(id));
     }
 
+    
     @Transactional(readOnly = true)
     public List<SlotResponse> getSlots(Long activityId, LocalDate date) {
         findActiveActivity(activityId); // 404 if the activity does not exist or is not active
