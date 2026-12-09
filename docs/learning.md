@@ -2,7 +2,7 @@
 
 Everything I have learned so far, grouped by topic, in simple English.
 Each topic uses real code and values from this project.
-Last updated: 2026-12-08 (Step 2: concepts, Parts 2a to 2d).
+Last updated: 2026-12-09 (Part 2e: how tests work, TRUNCATE reset).
 The sections follow the order the code was built: Part 1a → 1b → 1c → 1d → 1e → 1f → Step 2.
 
 **Contents**
@@ -898,7 +898,8 @@ public abstract class IntegrationTestBase {
 
     @BeforeEach
     void resetDatabase() {
-        jdbc.update("UPDATE slots SET available = capacity");   // Step 2: + TRUNCATE order tables
+        jdbc.execute("TRUNCATE order_status_history, order_items, orders RESTART IDENTITY CASCADE"); // Part 2e
+        jdbc.update("UPDATE slots SET available = capacity");
     }
 }
 ```
@@ -910,6 +911,73 @@ public abstract class IntegrationTestBase {
 - 6 tests for A02–A04: list (3 activities), get activity 1, 404 for 999, tomorrow's 5 slots, bad date → 400, slots of 999 → 404.
 - The date is **calculated**: `LocalDate.now(ZoneId.of("Asia/Dubai")).plusDays(1)`. A fixed date would stop working after 14 days.
 - `jsonPath("$.length()")` = number of items in a JSON list. `$[0].name` = `name` of the first item.
+
+### Part 2e lessons (2026-12-09): the full picture of tests
+
+**A test = what I did by hand, written in Java.** Every test has 3 steps:
+```
+1. PREPARE → make the data you need     (e.g. slot 3 has only 1 free spot)
+2. SEND    → mockMvc.perform(...)        (like curl)
+3. CHECK   → andExpect(...) / assertThat (like reading with my eyes)
+```
+- Each `andExpect` line = one thing I would check with my eyes (status 404, `errorCode` = `NOT_FOUND`).
+
+**Libraries (`pom.xml`)**
+- Test starters have `<scope>test</scope>`: usable in `src/test/java`, not in `src/main/java`, not in the final app.
+- Our 5 `...-test` starters all bring `spring-boot-starter-test`, which holds the real tools:
+
+| Library | Gives |
+| --- | --- |
+| JUnit 6 | `@Test`, `@BeforeEach`; runs the test methods |
+| Spring Boot Test | `@SpringBootTest`, `@TestConfiguration` |
+| Spring Test (MockMvc) | `mockMvc.perform(...)`, `status()`, `jsonPath()` |
+| JsonPath | reads one value from the JSON answer |
+| AssertJ | `assertThat(x).isEqualTo(y)` for any Java value (e.g. a number read from the DB) |
+| Mockito | fake objects (not used: our tests use the real DB) |
+
+**Who runs the tests: Surefire**
+- `./mvnw test` → Maven's **Surefire** plugin (added by the Spring Boot parent pom, not in our `pom.xml`) → finds test classes **by file name** → JUnit runs every `@Test` method.
+- Names Surefire finds: `Test*`, `*Test`, `*Tests`, `*TestCase`. `OrderChecks.java` is **never run, and Maven shows no warning**.
+- Surefire looks at the file name; JUnit looks at `@Test`; `@SpringBootTest` only starts the app.
+
+**Safety of the test config**
+- If `src/test/resources/application.yaml` is deleted, tests use the main file → `neondb`. Flyway `clean()` is then refused (`clean-disabled` is `true` by default) → all tests fail, dev data is safe.
+- `${TEST_DB_URL}` has no default → missing value = Spring does not start. It never falls back to `DB_URL`.
+
+**`TRUNCATE order_status_history, order_items, orders RESTART IDENTITY CASCADE`** (I wrote this line)
+- `TRUNCATE`: empties the whole table at once (faster than `DELETE`, which goes row by row). The table stays.
+- `RESTART IDENTITY`: the id counter starts again at 1 → every test sees the same ids.
+- `CASCADE`: also empties tables that point to these tables (Step 4: `payments.order_id → orders`).
+- Seed data (`users`, `activities`, `slots`) is **kept**: Flyway inserts it once, every test needs it. Only `slots.available` changes, and the `UPDATE` resets it.
+- `jdbc.execute(sql)`: runs any SQL, returns nothing. `jdbc.update(sql)`: for INSERT/UPDATE/DELETE, returns the row count. TRUNCATE has no useful row count → `execute`.
+
+**If a test class forgets `extends IntegrationTestBase`**
+- `mockMvc` does not exist → **compile error**, so the whole `./mvnw test` fails. Also no `@SpringBootTest` (no app) and no reset.
+
+**Order tests (`order/OrderControllerTest`, 3 tests)**
+- Booking: 201, `total` 100.00, then **DB**: `available` 18, 1 order, 1 item, 1 history row.
+- Rollback: 2nd slot set to `available = 0` → 409 `SLOT_FULL`, then **DB**: 1st slot still 20, 0 orders. The full slot must be the 2nd (items are sorted by id), or nothing is held before the error and the test proves nothing.
+- 404: Sara's order → Sara gets 200, Omar gets 404 `NOT_FOUND` (R7).
+- `jdbc.queryForObject(sql, Integer.class, args)` = one value; `jdbc.queryForList(sql, Long.class, args)` = one column, many rows. `"""` text block + `.formatted(...)` builds the JSON body.
+
+**Concurrency test (`order/OrderConcurrencyTest`)** (all from the JDK, `java.util.concurrent`)
+```
+PREPARE  slot available = 1
+10 × pool.submit(task)   → 10 threads start, each waits at gate.await()
+gate.countDown()         → all 10 call orderService.createOrder at the same moment
+future.get()             → collect "CREATED" or the errorCode
+CHECK    1 × CREATED, 9 × SLOT_FULL, available = 0, 1 order
+```
+- `ExecutorService` / `Executors.newFixedThreadPool(10)`: a group of 10 threads that run tasks. `try (...)` closes it and waits for the tasks (Java 19+).
+- `Callable<String>`: a task that returns a value. `Future<String>`: the "result later"; `get(60, SECONDS)` waits for it, and re-throws any unexpected exception, so the test fails.
+- `CountDownLatch(1)`: a start gate. `await()` blocks; one `countDown()` opens it for all.
+- It calls `OrderService` directly, not MockMvc: the race is in the service + database. `@Autowired private OrderService` in the test does not change the setup, so the app is still reused.
+- Why only one wins: `tryHold` runs `UPDATE slots SET available = available - :qty WHERE id = :slotId AND available >= :qty AND starts_at > now()`. The first UPDATE locks the row; the others wait, then re-check the WHERE, find 0, change 0 rows → 409.
+
+**Anchors**
+- A test must never depend on what another test left in the database.
+- Name every test class `...Test`.
+- `@SpringBootTest` starts the app once. Flyway rebuilds `testdb` once. `@BeforeEach` cleans orders before every test.
 
 ---
 
@@ -1333,4 +1401,54 @@ The owner is in the query: <code>findByReferenceAndUserId(reference, userId)</co
 <details><summary>38. Why does A07 return a summary without items?</summary>
 
 Loading the items, slots and activities of 10 orders would run many extra queries (N+1). The list needs only reference, status, total and date.
+</details>
+
+<details><summary>39. What are the 3 steps of every test?</summary>
+
+PREPARE the data (for example slot 3 with 1 free spot), SEND the request (<code>mockMvc.perform</code>), CHECK the result (<code>andExpect</code>, <code>assertThat</code>).
+</details>
+
+<details><summary>40. You name a test class <code>OrderChecks.java</code>. Does <code>./mvnw test</code> run it?</summary>
+
+No. Surefire finds test classes by file name only (<code>Test*</code>, <code>*Test</code>, <code>*Tests</code>, <code>*TestCase</code>). Maven prints BUILD SUCCESS and the test never runs.
+</details>
+
+<details><summary>41. What does <code>&lt;scope&gt;test&lt;/scope&gt;</code> mean in <code>pom.xml</code>?</summary>
+
+The library can be used in <code>src/test/java</code> only. It cannot be used in <code>src/main/java</code> and is not put in the final app.
+</details>
+
+<details><summary>42. Why do we <code>TRUNCATE</code> the order tables but keep <code>users</code> and <code>slots</code>?</summary>
+
+Orders are created by tests, so they must be removed before each test. Users and slots are seed data that Flyway inserts once and every test needs; only <code>slots.available</code> changes, and <code>UPDATE slots SET available = capacity</code> resets it.
+</details>
+
+<details><summary>43. What do <code>RESTART IDENTITY</code> and <code>CASCADE</code> do?</summary>
+
+<code>RESTART IDENTITY</code> sets the id counter back to 1, so every test sees the same ids. <code>CASCADE</code> also empties the tables that point to these tables (for example <code>payments</code> from Step 4).
+</details>
+
+<details><summary>44. 3 test classes, 11 tests, all extend <code>IntegrationTestBase</code>. How often do Flyway clean and <code>resetDatabase()</code> run?</summary>
+
+Flyway clean + migrate: once (the app starts once and is reused: context caching). <code>resetDatabase()</code>: 11 times, once before each <code>@Test</code>.
+</details>
+
+<details><summary>45. Why does the rollback test check the database and not only the 409 response?</summary>
+
+The JSON only says what the API answered. It cannot show if the first slot's hold was undone. Only <code>SELECT available</code> shows it (still 20).
+</details>
+
+<details><summary>46. In the rollback test, why must the full slot be the second one?</summary>
+
+The service handles items sorted by slot id. If the full slot came first, nothing would be held before the error, so the test would pass even without a rollback.
+</details>
+
+<details><summary>47. In the concurrency test, what does the <code>CountDownLatch</code> do?</summary>
+
+It is a start gate. All 10 threads wait at <code>gate.await()</code>. One <code>gate.countDown()</code> releases them at the same moment, so they really race for the slot.
+</details>
+
+<details><summary>48. 10 threads, 1 free spot. Which result proves there is no double booking?</summary>
+
+Exactly 1 <code>CREATED</code> and 9 <code>SLOT_FULL</code>, <code>available = 0</code> (never -1 or less), and exactly 1 order with quantity 1.
 </details>

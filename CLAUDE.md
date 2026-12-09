@@ -345,7 +345,7 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 
 - [x] Base setup (done by me): project, Neon databases, `application.yml`, V1 + seed
 - [x] Step 1: Catalog APIs + foundations (errors, traceId, current user, test base). 11 tests pass.
-- [ ] Step 2: No double booking (atomic hold, orders, concurrency test). Parts 2a–2d done (A05, A06, A07 work, tried by hand on `testdb`). **Part 2e (tests) skipped for now; Step 2 stays open until it is done.**
+- [x] Step 2: No double booking (atomic hold, orders, concurrency test). A05, A06, A07. 15 tests pass (2026-12-09).
 - [ ] Step 3: Order lifecycle (state machine, optimistic locking, expiry job, cancel)
 - [ ] Step 4: Idempotent payments + PaymentGateway interface
 - [ ] Step 5: Signed, deduplicated webhooks
@@ -358,7 +358,7 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - [ ] Optional: CI (GitHub Actions)
 - [ ] Optional: Outbox + RabbitMQ
 
-**Current step:** Step 2, Part 2e (tests) is pending. Waiting for my decision: do 2e now, or start Step 3.
+**Current step:** Step 2 is done. Next: Step 3 (waiting for my OK, and for `V3__shedlock.sql`). Open: decide on the inactive-activity line in `docs/api-reference.md` (remove it, or add the check).
 
 **Daily log:** `docs/progress-log.md`. Claude adds a dated entry (Built, Fixed, Learned, Open items, Next) at the end of each part, step or day of work. When I ask "what is done so far?", answer from this log.
 
@@ -389,6 +389,8 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - **2026-12-08: `OrderItem.slot` is `@ManyToOne Slot`; `Order.userId` is a plain `Long`.** The response needs slot data; the order flow never needs user data.
 - **2026-12-08: A07 returns `OrderSummaryResponse` (no items) inside `common/PageResponse`** (not Spring's `Page` JSON). `size` is 1–50.
 - **2026-12-08: `GlobalExceptionHandler` additions.** `DataIntegrityViolationException` with `slots_available_ck` → 409 `SLOT_FULL` (safety net). `HandlerMethodValidationException` (`@Min` / `@Max` on parameters) → 400 with `details`.
+- **2026-12-09: Part 2e done.** `IntegrationTestBase` now also runs `TRUNCATE order_status_history, order_items, orders RESTART IDENTITY CASCADE` (later steps add their tables to this line). `OrderConcurrencyTest` calls `OrderService` directly from 10 threads, not MockMvc: the race is in the service and the database, not in HTTP. The "break it on purpose" demo (`noRollbackFor`) was skipped at my request to save time.
+- **2026-12-09: Faster pace from Step 3 on, at my request.** One short explanation per step, then the code for the whole step, tests, and a short summary. Split into parts only when a concept is hard.
 - **2026-12-07: New Step 6 added: prove the indexes with `EXPLAIN ANALYZE`.** The README step is now Step 7. Reason: a resume claim about indexing must be backed by real before/after numbers from this project, not general words such as "significantly faster". Only claims that this project really proves go on the resume, under "Projects", never under a job.
 
 ---
@@ -424,6 +426,10 @@ Bind `app.*` and `payment.*` with `@ConfigurationProperties` records. Never hard
 - `@Valid` on nested records, `@ResponseStatus(CREATED)`, `SecureRandom`
 - Java streams: `stream`, `map`, `distinct`, `count`, `sorted`, `toList`; lambdas; method references `::`; `Comparator.comparing`
 - IDOR and 404 vs 403; paging with `Pageable` / `PageRequest`, `LIMIT` / `OFFSET` + `COUNT`; `@Min` / `@Max` on `@RequestParam`
+- How tests run: `<scope>test</scope>`, `spring-boot-starter-test` (JUnit, AssertJ, MockMvc, JsonPath), Surefire finds classes by name (`*Test`), PREPARE → SEND → CHECK
+- Test isolation: `TRUNCATE ... RESTART IDENTITY CASCADE`, keep seed data; check the database, not only the JSON
+- `jdbc.queryForObject` / `queryForList`, AssertJ `assertThat`, text blocks `"""` + `.formatted()`
+- Concurrency test: `ExecutorService`, `Callable`, `Future.get`, `CountDownLatch` as a start gate
 
 **Still unclear / revisit:**
 

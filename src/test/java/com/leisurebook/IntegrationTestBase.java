@@ -23,10 +23,11 @@ public abstract class IntegrationTestBase {
     @Autowired
     protected JdbcTemplate jdbc;
 
-    // Runs before every @Test: undo what earlier tests changed
+    // Runs before every @Test: undo what earlier tests changed.
+    // Seed data (users, activities, slots) stays; only rows that tests create are deleted.
     @BeforeEach
     void resetDatabase() {
-        // From Step 2: TRUNCATE the order, payment and event tables here (RESTART IDENTITY CASCADE)
+        jdbc.execute("TRUNCATE order_status_history, order_items, orders RESTART IDENTITY CASCADE");
         jdbc.update("UPDATE slots SET available = capacity");
-    }
+    } 
 }

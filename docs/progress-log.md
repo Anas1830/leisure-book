@@ -213,3 +213,25 @@ Each day lists: **Built**, **Fixed**, **Learned**, **Open items**, **Next**.
 - V2 must still run on `neondb` (start the app once).
 
 **Decision (2026-12-08):** Part 2e (tests) skipped for now. The 11 Step 1 tests still pass (`./mvnw test`). Step 2 stays open in CLAUDE.md §11 until 2e is done.
+
+---
+
+## 2026-12-09: Step 2, Part 2e (tests) → Step 2 done
+
+**Built**
+- `IntegrationTestBase`: `TRUNCATE order_status_history, order_items, orders RESTART IDENTITY CASCADE` before every test (I wrote the SQL line).
+- `OrderControllerTest` (3 tests): booking → 201 + `available` 20 → 18; second slot full → 409 and the first hold rolled back (still 20, 0 orders); another user's order → 404 (R7).
+- `OrderConcurrencyTest`: 10 threads want the last spot → 1 `CREATED`, 9 `SLOT_FULL`, `available = 0`, 1 order.
+- `./mvnw test` (Windows: `.\mvnw.cmd test`): **15 tests, 0 failures.**
+
+**Learned**
+- How tests work: test libraries (`<scope>test</scope>`), Surefire finds classes by name, test config, `@SpringBootTest` + context caching, `@BeforeEach`.
+- Check the database after a request, not only the JSON. The full slot must be the second one, or the rollback test proves nothing.
+- `ExecutorService`, `Callable`, `Future`, `CountDownLatch`.
+
+**Open items**
+- `docs/api-reference.md` A05 says an inactive activity gives 422 `SLOT_NOT_BOOKABLE`; the code does not check it. Decide: remove the line or add the check.
+- V2 must still run on `neondb` (start the app once).
+
+**Next**
+- Step 3: order lifecycle (state machine, `@Version`, expiry job, A08 cancel). Needs `V3__shedlock.sql`.
